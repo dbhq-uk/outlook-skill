@@ -99,6 +99,18 @@ _graph_request() {
     local endpoint="$2"
     local data="$3"
 
+    # A body over 64KB goes through a file: `-d "$data"` is one argv string and
+    # fails with "Argument list too long" past MAX_ARG_STRLEN (~128KB), which a
+    # reply carrying a long quoted chain reaches.
+    if [ "${#data}" -gt 65536 ]; then
+        local body_file rc
+        body_file=$(mktemp)
+        printf '%s' "$data" > "$body_file"
+        _graph_request_file "$method" "$endpoint" "$body_file" && rc=0 || rc=$?
+        rm -f "$body_file"
+        return "$rc"
+    fi
+
     if [ -n "$data" ]; then
         outlook_curl "$method" -X "$method" "${GRAPH_URL}${endpoint}" \
             -H "Authorization: Bearer $ACCESS_TOKEN" \
@@ -165,6 +177,17 @@ api_call() {
 # upload path, whose base64 payload would otherwise overflow MAX_ARG_STRLEN.
 api_call_file() {
     _api_call _graph_request_file "$@"
+}
+
+# Build {body: {contentType: "HTML", content: <html>}}, merged with an optional
+# extra JSON object (the From fragment), without passing the HTML to jq as an
+# argv string: `jq --arg` fails with "Argument list too long" once a quoted
+# chain passes MAX_ARG_STRLEN (~128KB). printf is a builtin, so it has no limit.
+html_body_payload() {
+    local html="$1" extra="${2:-}"
+    [ -n "$extra" ] || extra='{}'
+    jq -n --rawfile body <(printf '%s' "$html") --argjson extra "$extra" \
+        '{body: {contentType: "HTML", content: $body}} + $extra'
 }
 
 # Fail loudly on a Graph error. These write commands used to pipe their response
@@ -1374,7 +1397,7 @@ case "$1" in
                     full_body="${html_body}${sig_part}"
                 fi
 
-                payload=$(jq -n --arg body "$full_body" '{body: {contentType: "HTML", content: $body}}')
+                payload=$(html_body_payload "$full_body")
                 ;;
             to)
                 if [ -z "$value" ]; then
@@ -1526,15 +1549,7 @@ ${existing_body}"
 
         # Step 4: PATCH the draft to update body with combined HTML, and the
         # From when OUTLOOK_FROM_ADDRESS is set (createReplyAll takes no from).
-        patch_payload=$(jq -n \
-            --arg body "$combined_body" \
-            --argjson from "$(draft_from_fragment)" \
-            '{
-                body: {
-                    contentType: "HTML",
-                    content: $body
-                }
-            } + $from')
+        patch_payload=$(html_body_payload "$combined_body" "$(draft_from_fragment)")
 
         patch_result=$(api_call PATCH "/me/messages/$draft_id" "$patch_payload")
 
@@ -1610,15 +1625,7 @@ ${existing_body}"
 
         # Step 4: PATCH the draft to update body with combined HTML, and the
         # From when OUTLOOK_FROM_ADDRESS is set (createReplyAll takes no from).
-        patch_payload=$(jq -n \
-            --arg body "$combined_body" \
-            --argjson from "$(draft_from_fragment)" \
-            '{
-                body: {
-                    contentType: "HTML",
-                    content: $body
-                }
-            } + $from')
+        patch_payload=$(html_body_payload "$combined_body" "$(draft_from_fragment)")
 
         patch_result=$(api_call PATCH "/me/messages/$draft_id" "$patch_payload")
 
@@ -1686,8 +1693,7 @@ ${existing_body}"
 <span data-mdreply-chain-start=\"1\"></span>
 ${existing_body}"
             patch_result=$(api_call PATCH "/me/messages/$draft_id" \
-                "$(jq -n --arg body "$combined_body" --argjson from "$(draft_from_fragment)" \
-                    '{body: {contentType: "HTML", content: $body}} + $from')")
+                "$(html_body_payload "$combined_body" "$(draft_from_fragment)")")
             if echo "$patch_result" | jq -e '.error' > /dev/null 2>&1; then
                 echo "Error adding comment to forward draft:"
                 echo "$patch_result" | jq -r '.error.message'

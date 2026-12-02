@@ -867,6 +867,24 @@ eq "category verb with no name prints usage and exits 1" "1" "$CLI_RC"
 unset -f curl
 rm -rf "$CLI_TMP"
 
+# --- Long bodies (a reply carrying a long quoted chain) ---
+# `jq --arg` and `curl -d` each take the body as one argv string, which fails
+# with "Argument list too long" past MAX_ARG_STRLEN (~128KB).
+eval "$(extract_fn html_body_payload)"
+BIG_HTML=$(head -c 200000 /dev/zero | tr '\0' 'a')
+BIG_JSON=$(html_body_payload "$BIG_HTML" '{"from":{"emailAddress":{"address":"x@y.z"}}}')
+eq "html_body_payload keeps a 200KB body intact" "200000" "$(printf '%s' "$BIG_JSON" | jq -r '.body.content | length')"
+eq "html_body_payload sets contentType HTML" "HTML" "$(printf '%s' "$BIG_JSON" | jq -r '.body.contentType')"
+eq "html_body_payload merges the extra object" "x@y.z" "$(printf '%s' "$BIG_JSON" | jq -r '.from.emailAddress.address')"
+eq "html_body_payload with no extra adds nothing" '["body"]' "$(html_body_payload "<p>hi</p>" | jq -c 'keys')"
+
+eval "$(extract_fn _graph_request)"
+_graph_request_file() { printf 'FILE:%s' "$(wc -c < "$3" | tr -d ' ')"; }
+outlook_curl() { printf 'ARGV'; }
+eq "_graph_request streams a body over 64KB from a file" "FILE:200000" "$(_graph_request PATCH /me/messages/x "$BIG_HTML")"
+eq "_graph_request keeps a small body on argv" "ARGV" "$(_graph_request PATCH /me/messages/x '{"a":1}')"
+unset -f _graph_request_file outlook_curl
+
 rm -f "$body_file" /tmp/outlook_test_last_url /tmp/outlook_test_calls
 echo "-----------------------------"
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
