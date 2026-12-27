@@ -259,6 +259,18 @@ eq "search does not double-quote" \
 api_call() { echo '{"error":{"code":"BadRequest","message":"nope"}}'; }
 eq "search propagates error" "nope" "$(run_message_search 'x' 5 | jq -r '.error.message')"
 
+# A result page larger than Linux's 128 KiB per-argument limit must be merged
+# through jq's stdin, not passed back as --argjson.
+LONG_TEXT=$(awk 'BEGIN { printf "%*s", 140000, "" }' | tr ' ' x)
+BIG_PAGE='{"@odata.nextLink":"'"$GRAPH_URL"'/me/messages?$skiptoken=BIG","value":[{"id":"big","receivedDateTime":"2026-04-02T00:00:00Z","bodyPreview":"'"$LONG_TEXT"'"}]}'
+api_call() {
+    case "$2" in
+        *skiptoken=BIG*) echo '{"value":[{"id":"m5","receivedDateTime":"2026-01-01T00:00:00Z"}]}' ;;
+        *) printf '%s' "$BIG_PAGE" ;;
+    esac
+}
+eq "search page over 128 KiB is merged" "big,m5" "$(run_message_search 'project' all | jq -r '[.value[].id]|join(",")')"
+
 ########################################
 # resolve_folder_id: BFS + path (mock tree)
 #   top-level: Deleted Items(DI) Inbox(IB) Archive(AR) Clients(CL)

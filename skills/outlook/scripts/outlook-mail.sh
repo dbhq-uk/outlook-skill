@@ -754,7 +754,7 @@ run_message_search() {
             echo "$page"              # propagate the error object unchanged
             return 0
         fi
-        merged=$(jq -n --argjson a "$merged" --argjson b "$(echo "$page" | jq '.value // []')" '$a + $b')
+        merged=$(printf '%s\n%s' "$merged" "$page" | jq -sc '.[0] + (.[1].value // [])')
         collected=$(echo "$merged" | jq 'length')
         [ "$collected" -ge "$max" ] && break
         next=$(echo "$page" | jq -r '."@odata.nextLink" // empty')
@@ -820,7 +820,7 @@ export_list_messages() {
             echo "Error: $(echo "$page" | jq -r '.error.message // .error.code')" >&2
             return 1
         fi
-        merged=$(jq -n --argjson a "$merged" --argjson b "$(echo "$page" | jq '.value // []')" '$a + $b')
+        merged=$(printf '%s\n%s' "$merged" "$page" | jq -sc '.[0] + (.[1].value // [])')
         collected=$(echo "$merged" | jq 'length')
         [ "$collected" -ge "$max" ] && break
         next=$(echo "$page" | jq -r '."@odata.nextLink" // empty')
@@ -855,7 +855,7 @@ category_messages() {
             printf '%s' "$page"
             return 0
         fi
-        merged=$(jq -n --argjson a "$merged" --argjson b "$(printf '%s' "$page" | jq '.value // []')" '$a + $b')
+        merged=$(printf '%s\n%s' "$merged" "$page" | jq -sc '.[0] + (.[1].value // [])')
         next=$(printf '%s' "$page" | jq -r '."@odata.nextLink" // empty')
         collected=$(printf '%s' "$merged" | jq 'length')
         if [ -n "$next" ] && [ "$collected" -ge "$CATEGORY_SCAN_MAX" ]; then
